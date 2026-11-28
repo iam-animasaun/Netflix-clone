@@ -2,7 +2,8 @@
 FROM node:22-alpine AS build
 WORKDIR /app
 COPY package.json yarn.lock ./
-RUN yarn install --frozen-lockfile
+RUN RUN yarn config set network-timeout 600000 \
+    && yarn install --frozen-lockfile
 COPY . .
 ENV VITE_APP_API_ENDPOINT_URL=https://api.themoviedb.org/3
 RUN --mount=type=secret,id=tmdb_key \
