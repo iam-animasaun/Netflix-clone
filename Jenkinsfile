@@ -1,5 +1,5 @@
 pipeline {
-    agent { label 'jenkins-agent' }   
+    agent { label 'jenkins-agent' }  
 
     options {
         timeout(time: 60, unit: 'MINUTES')
@@ -8,9 +8,10 @@ pipeline {
     }
 
     environment {
-        SCANNER_HOME      = tool 'sonar-scanner'
+        SCANNER_HOME       = tool 'sonar-scanner'
         SONAR_SCANNER_OPTS = '-Xmx512m'
-        IMAGE_NAME        = 'netflix'
+        IMAGE_NAME         = 'netflix'
+        REGISTRY           = '192.168.20.90:5000'
     }
 
     stages {
@@ -42,7 +43,7 @@ pipeline {
 
         stage('Trivy FS Scan') {
             steps {
-                sh 'trivy fs --skip-db-update --severity HIGH,CRITICAL --exit-code 0 -o trivy-fs.txt .'
+                sh 'trivy fs --skip-db-update --scanners vuln,secret --severity HIGH,CRITICAL --exit-code 0 -o trivy-fs.txt .'
             }
         }
 
@@ -53,11 +54,27 @@ pipeline {
                 }
             }
         }
+
+        stage('Trivy Image Scan') {
+            steps {
+                sh 'trivy image --skip-db-update --severity HIGH,CRITICAL --ignore-unfixed --exit-code 0 -o trivy-image.txt ${IMAGE_NAME}:${BUILD_NUMBER}'
+            }
+        }
+
+        stage('Push to Registry') {
+            steps {
+                sh '''
+                    docker tag ${IMAGE_NAME}:${BUILD_NUMBER} ${REGISTRY}/${IMAGE_NAME}:${BUILD_NUMBER}
+                    docker push ${REGISTRY}/${IMAGE_NAME}:${BUILD_NUMBER}
+                '''
+            }
+        }
     }
 
     post {
         always {
             archiveArtifacts artifacts: 'trivy-*.txt', allowEmptyArchive: true
+            sh 'docker rmi ${IMAGE_NAME}:${BUILD_NUMBER} ${REGISTRY}/${IMAGE_NAME}:${BUILD_NUMBER} || true'
         }
     }
 }
