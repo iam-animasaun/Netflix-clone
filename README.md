@@ -220,14 +220,61 @@ Run static code analysis (SonarQube) from a Jenkins job on the agent, and get th
 - Jenkins masks secrets as `****`, so a masked `-Dsonar.token=********` in the command line proves the token is being passed.
 - A generic error message ("a supported version of Node.js is required") can hide a different cause; read the lines above it.
 
-## Open items and hardening
+# Step 5: The First Real Pipeline (Jenkinsfile in the repo)
 
-- [ ] Add a webhook secret and configure the same secret in Jenkins
-- [ ] Review the 2 Reliability and 1 Maintainability issues in SonarQube
-- [ ] Decide how to treat coverage (no tests yet) before enforcing the gate
-- [ ] Revoke any old SonarQube tokens that are no longer used
-- [ ] Verify the `docker history` check from Step 3 (no masked `****` in the image history)
+Part of the Netflix DevSecOps pipeline project, adapted from AWS to a Proxmox homelab.
+
+## Goal
+
+Combine the pieces proven separately (checkout, SonarQube analysis, quality gate, Trivy, Docker build) into one pipeline defined in a `Jenkinsfile` stored in the application repo.
+
+## Result
+
+Job `netflix-pipeline` (Pipeline script from SCM, branch `main`, script path `Jenkinsfile`) ran on the agent and finished **SUCCESS** on build #1. The SonarQube quality gate showed **Passed** with server-side processing **Success**, and the build archived `trivy-fs.txt` (about 27 KiB).
+
+## Stages
+
+| Stage | What it does |
+|---|---|
+| Checkout | `checkout scm`: builds the exact commit the pipeline definition came from |
+| SonarQube Analysis | `withSonarQubeEnv('sonar-server')` runs the `sonar-scanner` tool with a capped Java heap and Node heap |
+| Quality Gate | `waitForQualityGate abortPipeline: true` inside a 10-minute timeout; a failed gate stops the build |
+| Trivy FS Scan | Scans the source tree and lockfile for HIGH/CRITICAL vulnerabilities using the cached database (`--skip-db-update`); report only (`--exit-code 0`) for now |
+| Docker Build | Builds `netflix:<BUILD_NUMBER>` with the TMDB key injected as a BuildKit secret from the `tmdb-api-key` credential |
+
+Pipeline options: label-restricted agent, one build at a time, 60-minute overall timeout, only the last 10 builds kept, `trivy-*.txt` archived after every run.
+
+## Design decisions (and why)
+
+- **Pipeline as code in the app repo:** one commit changes code and pipeline together; the guide's separate Jenkinsfile stays a reference.
+- **Agent label instead of `agent any`:** builds must not run on the controller.
+- **Enforced quality gate:** the gate can now actually stop a build. Coverage is 0% (no tests), so the gate may start failing once new code exists; decide that deliberately.
+- **Trivy is report-only for now:** first learn the baseline, then enforce. This is temporary.
+- **Cached Trivy DB:** a refresh costs about 8 minutes on this connection, so builds use `--skip-db-update` and the DB is refreshed separately.
+- **Image tagged with the build number:** reproducible, unlike `latest`.
+- **No Node installed on the agent:** the Dockerfile compiles the app inside its own build stage.
+
+## Concepts learned
+
+- A Jenkinsfile stored in the repo makes the pipeline reviewable and versioned.
+- Quality gate stage: the scanner returns immediately, SonarQube finishes later, and the webhook lets Jenkins wait for the verdict.
+- A filesystem scan (`trivy fs`) examines the dependency tree used to build the app, including build-time tools. An image scan examines what actually ships. They answer different questions.
+- Report-only first, enforce later is a normal way to introduce a security gate without blocking everything on day one.
+
+## Challenges
+
+The pipeline passed on its first run, because each piece had been proven separately beforehand (smoke-test jobs for the agent, TMDB key, image build, and SonarQube analysis). That is the main lesson: debug components in isolation, then combine.
+
+## Open items
+
+- [ ] Read `trivy-fs.txt`: note the totals, and which findings are build-time-only vs shipped
+- [ ] Add a Trivy scan of the built image (what ships), then decide thresholds and enforce
+- [ ] Add OWASP Dependency-Check (needs a free NVD API key)
+- [ ] Push the image to the local registry (the agent's Docker daemon must trust the plain-HTTP registry)
+- [ ] Decide how the quality gate treats coverage
+- [ ] Add a webhook secret; revoke unused SonarQube tokens
+- [ ] Prune old images on the agent (each build adds a tag)
 
 ## Next
 
-Assemble the real pipeline as a `Jenkinsfile` in the app repo: checkout, SonarQube analysis, quality gate (enforced), Trivy filesystem scan and Docker build.
+Trivy image scan, registry push, then OWASP Dependency-Check.
