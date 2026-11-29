@@ -46,6 +46,24 @@ pipeline {
                 sh 'trivy fs --skip-db-update --scanners vuln,secret --severity HIGH,CRITICAL --exit-code 0 -o trivy-fs.txt .'
             }
         }
+        stage('Install Dependencies (for scanning)') {
+            steps {
+                sh '''
+                    docker run --rm --user $(id -u):$(id -g) -e HOME=/tmp \
+                      -v "$PWD":/app -w /app node:22-alpine \
+                      yarn install --frozen-lockfile --ignore-scripts --network-concurrency 2
+                '''
+            }
+        }
+
+        stage('OWASP Dependency-Check') {
+            environment { JAVA_OPTS = '-Xmx1g' }
+            steps {
+                dependencyCheck additionalArguments: '--scan ./ --noupdate --data /home/jenkins/dc-data --disableYarnAudit --disableNodeAudit --format XML --format HTML',
+                                odcInstallation: 'DP-Check'
+                dependencyCheckPublisher pattern: '**/dependency-check-report.xml'
+            }
+        }
 
         stage('Docker Build') {
             steps {
@@ -73,8 +91,9 @@ pipeline {
 
     post {
         always {
-            archiveArtifacts artifacts: 'trivy-*.txt', allowEmptyArchive: true
+            archiveArtifacts artifacts: 'trivy-*.txt, dependency-check-report.*',  allowEmptyArchive: true
             sh 'docker rmi ${IMAGE_NAME}:${BUILD_NUMBER} ${REGISTRY}/${IMAGE_NAME}:${BUILD_NUMBER} || true'
+            sh 'rm -rf node_modules'
         }
     }
 }
