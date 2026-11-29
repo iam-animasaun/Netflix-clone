@@ -68,7 +68,7 @@ pipeline {
         stage('Docker Build') {
             steps {
                 withCredentials([string(credentialsId: 'tmdb-api-key', variable: 'TMDB_KEY')]) {
-                    sh 'docker build --secret id=tmdb_key,env=TMDB_KEY -t ${IMAGE_NAME}:${BUILD_NUMBER} .'
+                    sh 'docker build --pull --secret id=tmdb_key,env=TMDB_KEY -t ${IMAGE_NAME}:${BUILD_NUMBER} .'
                 }
             }
         }
@@ -76,6 +76,7 @@ pipeline {
         stage('Trivy Image Scan') {
             steps {
                 sh 'trivy image --skip-db-update --severity HIGH,CRITICAL --ignore-unfixed --exit-code 0 -o trivy-image.txt ${IMAGE_NAME}:${BUILD_NUMBER}'
+                sh 'trivy image --skip-db-update --severity CRITICAL --ignore-unfixed --exit-code 1 ${IMAGE_NAME}:${BUILD_NUMBER}'
             }
         }
 
