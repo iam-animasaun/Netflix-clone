@@ -164,14 +164,70 @@ The root cause of the intermittent DNS failures is not fully proven; the mitigat
 - Do not let a retry loop hide a final failure; exit non-zero when all attempts fail.
 - Prefer `.dockerignore` and `.gitignore` early; a secret in git history is permanent.
 
-## Verification checklist
+# Step 4: SonarQube Integration with Jenkins
 
-- [ ] `docker history --no-trunc netflix:test` shows no `****` (a masked secret would appear as `****`)
-- [ ] `.env` and `docker-compose.yml` no longer in the repo; `.gitignore` and `.dockerignore` present
-- [ ] SonarQube still works after the password rotation
-- [ ] `apt-mark showhold` still lists `trivy` on CT 303
-- [ ] The TMDB key was never pasted into chat, commits or logs
+Part of the Netflix DevSecOps pipeline project, adapted from AWS to a Proxmox homelab.
+
+## Goal
+
+Run static code analysis (SonarQube) from a Jenkins job on the agent, and get the quality-gate result back to Jenkins through a webhook.
+
+## Result
+
+| Item | Value |
+|---|---|
+| SonarQube | Community Build v26.11.0.134175 (Docker, CT 304) |
+| Jenkins server entry | `sonar-server`, `http://192.168.20.31:9000`, token credential `sonar-token` |
+| Scanner tool | `sonar-scanner` (installed automatically from Maven Central onto the agent; CLI 8.5.0.16571) |
+| Webhook | `jenkins` to `http://192.168.20.32:8080/sonarqube-webhook/`, no secret; last delivery succeeded |
+| First analysis | `ANALYSIS SUCCESSFUL`, about 1 min 8 s on the agent |
+| Dashboard | Quality gate **Passed**; about 3.1k lines; Security A (0 issues); Reliability C (2 issues); Maintainability 1 issue; Coverage 0.0%; Duplications 0.0% |
+
+## What was done
+
+1. Generated a SonarQube token and stored it in Jenkins as Secret text (`sonar-token`).
+2. Installed the SonarQube Scanner plugin; configured the server (`sonar-server`) and the scanner tool (`sonar-scanner`). Names match what the guide's Jenkinsfile expects.
+3. Created the `jenkins` webhook in SonarQube pointing at Jenkins' `/sonarqube-webhook/` endpoint.
+4. Proved the integration with a standalone freestyle job (`sonar-analysis-test`) before writing any pipeline, using the properties `sonar.projectKey=Netflix`, `sonar.projectName=Netflix`, `sonar.sources=src`.
+
+## Concepts learned
+
+- **Analysis is asynchronous.** The scanner uploads a report and exits; SonarQube processes it afterwards. `ANALYSIS SUCCESSFUL` means the scanner finished, not that the quality gate is known.
+- **The webhook closes the loop.** When processing finishes, SonarQube calls Jenkins so `waitForQualityGate` can return the result without polling.
+- **Quality gate vs issues.** A gate can pass while issues remain (here 2 reliability and 1 maintainability issue). The gate judges specific conditions, mostly on new code.
+- **Coverage is 0% because the project has no tests.** The default gate's coverage condition applies to new code, so a gate that passes today may fail once new code appears. Decide this deliberately rather than loosening the gate silently.
+- **SonarQube blocks webhooks to private addresses by default** (an SSRF protection). Depending on version there is an allow-list setting or an on/off validation setting. Know which one you used.
+- **Token handling:** tokens are shown once, have expiry dates, and live only in the Jenkins credential store.
+- **Scanner JS/TS analysis runs a separate Node.js process** (the "bridge"); on a small agent this is the part that needs memory.
+
+## Challenges and solutions
+
+| Challenge | Cause | Solution |
+|---|---|---|
+| `HTTP 401 Unauthorized` from the scanner | SonarQube rejected the token the scanner sent, even though a direct `curl` test with the stored credential returned `{"valid":true}` and HTTP 200 | Generated a fresh token in SonarQube and updated the Jenkins credential (see note below) |
+| `Failed to start the bridge server (300s timeout)` | The JS/TS analyzer's Node.js process did not start in time on a 2 GB, dual-core agent; memory/CPU starvation was the leading suspect | Raised CT 303's memory and swap in Proxmox; the analysis then completed (see note below) |
+| `-Dsonar.organization=Netflix` in the command | That property belongs to SonarCloud and is ignored by a self-hosted server | Removed from the analysis properties |
+| Webhook to a private address can be rejected ("Invalid URL ... site-local") | SonarQube validates webhook targets by default | Applied the fix in Administration > Configuration > General settings > Security > Webhooks (allow-list the Jenkins address, or turn validation off); delivery now succeeds |
+
+### Notes on the fixes
+
+- **401:** a fresh token fixed it. The earlier direct `curl` test had passed with the stored credential, so the exact cause (a stale or wrongly scoped token, or the server entry using a different credential) was not proven. The old token should be revoked.
+- **Bridge timeout:** raising CT 303's memory and swap fixed it, which supports the memory-starvation explanation. Record the new values here: memory 3072MB, swap 1024MB.
+- **Webhook setting:** which option was used matters for security. disabling validation removes the protection entirely.
+## Debugging habits worth keeping
+
+- Test a credential outside the tool that uses it (a standalone `curl` job) to split "bad token" from "token not being sent".
+- Jenkins masks secrets as `****`, so a masked `-Dsonar.token=********` in the command line proves the token is being passed.
+- A generic error message ("a supported version of Node.js is required") can hide a different cause; read the lines above it.
+
+## Open items and hardening
+
+- [ ] Add a webhook secret and configure the same secret in Jenkins
+- [ ] Review the 2 Reliability and 1 Maintainability issues in SonarQube
+- [ ] Decide how to treat coverage (no tests yet) before enforcing the gate
+- [ ] Revoke any old SonarQube tokens that are no longer used
+- [ ] Verify the `docker history` check from Step 3 (no masked `****` in the image history)
 
 ## Next
 
-Start SonarQube again and integrate it with Jenkins: server token, plugin, scanner tool, quality gate webhook.
+Assemble the real pipeline as a `Jenkinsfile` in the app repo: checkout, SonarQube analysis, quality gate (enforced), Trivy filesystem scan and Docker build.
