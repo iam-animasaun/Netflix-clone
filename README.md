@@ -110,15 +110,68 @@ Install the CI/CD and security tooling across the three LXC containers from Step
 
 Trivy reported a HIGH vulnerability in `musl` (installed 1.2.5-r3, fixed in 1.2.5-r4). It is the intended DevSecOps loop: scan, see a fixed version exists, rebuild on an updated base image. A pipeline gate would use `--severity HIGH,CRITICAL --ignore-unfixed --exit-code 1`.
 
+
+# Step 3: TMDB Key, Repo Hygiene and the First Image Build
+
+Part of the Netflix DevSecOps pipeline project, adapted from AWS to a Proxmox homelab.
+
+## Goal
+
+Store the TMDB API key safely, get the application repo into a clean state, and build the app's Docker image on the Jenkins agent.
+
+## Result
+
+A Jenkins freestyle job (`netflix-docker-build-test`) runs on the agent (CT 303), checks out the fork, injects the TMDB key as a masked credential, builds the image with BuildKit and finishes `SUCCESS`. The image is about 107 MB on disk.
+
+## What was done
+
+1. **TMDB key** stored as a Jenkins credential (kind: Secret text, ID `tmdb-api-key`). Only the v3 API key is stored; the v4 read token is not needed.
+2. **`tmdb-key-test` job** (restricted to the agent, key bound via "Use secret text(s)") proved three things: the binding works, Jenkins masks the value in logs, and the agent can reach `api.themoviedb.org`.
+3. **Repo layout clarified.** The guide repo (`DevOps-Projects`, project 09) only holds a README and a sample Jenkinsfile. The application is a separate repo (Vite + TypeScript + MUI), forked to my own GitHub account.
+4. **Dockerfile hardened** (multi-stage; Node 22; `yarn install --frozen-lockfile`; key supplied through a BuildKit secret mount; runtime image `nginx-unprivileged` on port 8080; `nginx.conf` with SPA fallback).
+5. Added `.dockerignore` and `.gitignore`; removed stray files from the repo.
+6. **Agent prepared:** `git` installed for checkouts; `docker-buildx-plugin` installed for BuildKit.
+
+## Concepts learned
+
+- **Secrets belong in the credential store, never in the repo or the Jenkinsfile.** Jenkins injects them at run time and masks them in logs.
+- **Masking is string matching only.** If a script transforms the secret (base64, split), the masked form no longer matches and leaks.
+- **A front-end key cannot stay secret.** The TMDB key is compiled into JavaScript every visitor downloads. Accepted for a free, revocable key; the production fix is a small backend proxy.
+- **Multi-stage builds:** the final image holds only nginx and the compiled files, not Node, source or `node_modules`.
+- **`--build-arg` vs BuildKit secrets.** In a multi-stage build the final image history does not contain the build stage's `ARG` (I initially overstated this). The remaining exposures are build logs, process lists and the build stage's cache on the agent. A secret mount is the correct mechanism and a modest hygiene gain.
+- **Non-root runtime:** `nginx-unprivileged` runs as a normal user and listens on 8080, so later steps use `-p 8081:8080` and `targetPort: 8080`.
+- **Controller vs agent:** checkout and build both run on the agent.
+
+## Challenges and solutions
+
+| Challenge | Cause | Solution |
+|---|---|---|
+| Guide's Jenkinsfile had a TMDB key typed into `docker build` | Hardcoded secret in a public repo | Never reuse it; use the Jenkins credential |
+| Looked for a Dockerfile in the guide repo | The guide repo only holds instructions; the app is a separate repo | Fork the app repo and work there |
+| SonarQube database password committed to the app repo (`.env`, `docker-compose.yml` copied in) | Files from the SonarQube host ended up in the repo | Rotated the password with `ALTER USER` (changing `.env` alone does not change an existing database), recreated the containers, deleted the files, added `.gitignore` |
+| `service "db" is not running` | Compose commands were run in a folder where the stack was not up | `docker compose ls -a` to find the real project; start only `db` for the rotation |
+| `unknown flag: --secret` | Legacy Docker builder; buildx plugin missing | `apt install docker-buildx-plugin` |
+| `EAI_AGAIN registry.yarnpkg.com` during `yarn install` | Intermittent DNS lookup failures under parallel downloads on a hotspot link; CT 303 resolves through Tailscale MagicDNS (`100.100.100.100`) | Fewer parallel downloads (`--network-concurrency 2`), long `--network-timeout`, retry loop in the Dockerfile |
+| `ENOENT ... .yarn-metadata.json` in the yarn cache | A half-written cache entry from an earlier failed attempt, trusted by a later retry | Cache mount for resumable downloads plus `yarn cache clean` between attempts; the loop still fails the build if all attempts fail |
+| Typo: `docker build` with no path | Missing build context (`.`) | Always pass the context |
+
+The root cause of the intermittent DNS failures is not fully proven; the mitigation targets the symptom.
+
+## Debugging habits worth keeping
+
+- Read the failing line, not the whole log: the real error is usually in the last 20 lines before `Finished: FAILURE`.
+- Separate network errors (`EAI_AGAIN`) from filesystem errors (`ENOENT`); they need different fixes.
+- Do not let a retry loop hide a final failure; exit non-zero when all attempts fail.
+- Prefer `.dockerignore` and `.gitignore` early; a secret in git history is permanent.
+
 ## Verification checklist
 
-- [ ] SonarQube compose file pinned to `26.11.0.134175-community` and recreated
-- [ ] CT 304 memory raised to 3 GB (+512 MB swap) or heaps lowered
-- [ ] Jenkins built-in node set to 0 executors
-- [ ] `docker run --rm hello-world` works on CT 303 and CT 304
-- [ ] `apt-mark showhold` lists `trivy` on CT 303
-- [ ] Trivy DB cached for the user that will run builds (`du -sh ~/.cache/trivy`)
+- [ ] `docker history --no-trunc netflix:test` shows no `****` (a masked secret would appear as `****`)
+- [ ] `.env` and `docker-compose.yml` no longer in the repo; `.gitignore` and `.dockerignore` present
+- [ ] SonarQube still works after the password rotation
+- [ ] `apt-mark showhold` still lists `trivy` on CT 303
+- [ ] The TMDB key was never pasted into chat, commits or logs
 
 ## Next
 
-Connect CT 303 to Jenkins as an agent, then install the Jenkins plugins and wire up SonarQube.
+Start SonarQube again and integrate it with Jenkins: server token, plugin, scanner tool, quality gate webhook.
