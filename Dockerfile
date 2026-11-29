@@ -3,10 +3,15 @@ FROM node:22-alpine AS build
 WORKDIR /app
 COPY package.json yarn.lock ./
 RUN --mount=type=cache,target=/yarn-cache \
-    yarn install --frozen-lockfile \
-      --cache-folder /yarn-cache \
-      --network-timeout 600000 \
-      --network-concurrency 2
+    set -e; \
+    for i in 1 2 3; do \
+      yarn install --frozen-lockfile --cache-folder /yarn-cache \
+        --network-timeout 600000 --network-concurrency 2 && exit 0; \
+      echo "yarn install failed (attempt $i), cleaning cache"; \
+      yarn cache clean --cache-folder /yarn-cache; \
+      sleep 10; \
+    done; \
+    exit 1
 COPY . .
 ENV VITE_APP_API_ENDPOINT_URL=https://api.themoviedb.org/3
 RUN --mount=type=secret,id=tmdb_key \
