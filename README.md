@@ -265,16 +265,74 @@ Pipeline options: label-restricted agent, one build at a time, 60-minute overall
 
 The pipeline passed on its first run, because each piece had been proven separately beforehand (smoke-test jobs for the agent, TMDB key, image build, and SonarQube analysis). That is the main lesson: debug components in isolation, then combine.
 
+# Step 6: Image Scan, Registry Push and OWASP Dependency-Check
+
+Part of the Netflix DevSecOps pipeline project, adapted from AWS to a Proxmox homelab.
+
+## Goal
+
+Scan what the pipeline builds, gate on fixable critical problems, publish the image to the local registry, and add OWASP Dependency-Check as a second opinion on dependencies.
+
+## Result
+
+- The pipeline scans the built image with Trivy, **fails on any fixable CRITICAL**, and only then pushes `192.168.20.90:5000/netflix:<build number>`.
+- Dependency-Check runs against a cached NVD database and publishes its results in Jenkins (it reported no vulnerabilities; see "What Dependency-Check actually contributed").
+- Pipeline stage order: Checkout, SonarQube Analysis, Quality Gate, Trivy FS Scan, Install Dependencies (for scanning), OWASP Dependency-Check, Docker Build, Trivy Image Scan, Push to Registry.
+
+## Findings
+
+| Scan | Target | Result |
+|---|---|---|
+| Trivy filesystem | `yarn.lock` | 23 HIGH, 0 CRITICAL, all with fixes. Seen in the report: `@remix-run/router` 1.4.0 (fixed in 1.23.2) and `@xmldom/xmldom` 0.8.6 (fixed in 0.8.12 and later) |
+| Trivy image (first baseline) | `netflix:3`, alpine 3.24.2 | 20 fixable findings (15 HIGH, 5 CRITICAL), all in OS packages of the nginx base image: `brotli-libs`, `curl`/`libcurl`, `libexpat` and others |
+| Dependency-Check | node_modules scan against the NVD cache | No vulnerabilities found (see below) |
+
+## What was done
+
+1. **Trivy filesystem scan** gained the secret scanner explicitly (`--scanners vuln,secret`).
+2. **Trivy image scan** added after the build and before the push. It runs twice: a report pass (HIGH and CRITICAL, written to `trivy-image.txt`, never fails) and an enforcing pass (fixable CRITICAL only, `--exit-code 1`).
+3. **`docker build --pull`** so every build checks for a fresh base image.
+4. **Registry push** of a build-number tag to the plain-HTTP registry; the agent's `daemon.json` already trusted it via `insecure-registries`.
+5. **Cleanup in `post`**: remove the build's image tags from the agent; archive the scan reports.
+6. **Dependency-Check**: plugin and tool `DP-Check` (version 12.1.0 or newer is required), NVD API key stored as the `nvd-api-key` credential, a separate one-off job `dc-db-update` that filled `/home/jenkins/dc-data` (about 14 minutes), and a pipeline stage that scans with `--noupdate` against that cache. Dependencies are installed for scanning by running `yarn install --ignore-scripts` inside the `node:22-alpine` image, so no Node is installed on the agent.
+
+## Concepts learned
+
+- **Scan layers separately.** Source dependencies and the image's OS packages are different problems found by different scans.
+- **`docker build` does not refresh a base image it already has.** A moving tag like `stable-alpine` goes stale on the agent unless you use `--pull`.
+- **`--ignore-unfixed`** keeps a gate achievable: it only reports problems with an available fix.
+- **Order stages so a failed gate prevents publishing.** The scan runs before the push.
+- **Report first, then enforce.** Gate only on CRITICAL for now; HIGH is still too noisy.
+- **Cache vulnerability databases and update them separately** (Trivy and Dependency-Check) to keep builds fast and avoid API rate limits on a slow link.
+- **A clean result is not proof of safety.** A scanner that cannot match anything reports zero.
+
+## What Dependency-Check actually contributed
+
+Dependency-Check reported "No Vulnerabilities Found" for a project that Trivy found 23 HIGH issues in. It had scanned the installed packages (a large dependency count) but found no matches, because its useful JavaScript analyzers (npm and yarn audit) were disabled: there is no `yarn` on the agent, and the extra network calls suffer the same DNS flakiness as the rest of the setup. Without them it falls back to matching CPE names against the NVD, which fits npm packages poorly. Conclusion: in this project it adds little beyond Trivy, so it stays non-gating, and its result must not be read as "no vulnerable dependencies".
+
+## Challenges and solutions
+
+| Challenge | Cause | Solution |
+|---|---|---|
+| Jenkins showed the Dependency-Check HTML report as raw source | Jenkins serves archived HTML under a strict Content-Security-Policy that blocks inline scripts and styles | Use the native "Dependency-Check Results" page, or download the file and open it locally; do not weaken the policy |
+| Image scan reported 20 fixable findings | The agent kept reusing an old copy of the moving `stable-alpine` base tag | `docker build --pull` |
+| Dependency-Check could find nothing on a yarn project built in Docker | No `node_modules` in the agent workspace | Install dependencies in a throwaway Node container into the workspace, scan, then delete `node_modules` |
+| Risk of NVD rate limits and very slow first updates | Dependency-Check uses the rate-limited NVD API; the agent's link is slow | NVD API key, a separate update job, scans with `--noupdate` |
+
+
+## Verification checklist
+
+- [ ] `curl -sS http://192.168.20.90:5000/v2/netflix/tags/list` lists the pushed build tag
+- [ ] A deliberate test of the gate: confirm a fixable CRITICAL would stop the build before the push
+- [ ] `docker images` on the agent shows no accumulation of old `netflix` tags
+
 ## Open items
 
-- [ ] Read `trivy-fs.txt`: note the totals, and which findings are build-time-only vs shipped
-- [ ] Add a Trivy scan of the built image (what ships), then decide thresholds and enforce
-- [ ] Add OWASP Dependency-Check (needs a free NVD API key)
-- [ ] Push the image to the local registry (the agent's Docker daemon must trust the plain-HTTP registry)
-- [ ] Decide how the quality gate treats coverage
-- [ ] Add a webhook secret; revoke unused SonarQube tokens
-- [ ] Prune old images on the agent (each build adds a tag)
+- [ ] Upgrade the vulnerable JavaScript dependencies on a branch (check with `yarn why <package>` whether they ship to browsers or are build-only)
+- [ ] The registry is plain HTTP with no authentication; acceptable on this LAN, lock down in production
+- [ ] Schedule `dc-db-update` away from builds (concurrent use of the same database files can lock or corrupt it)
+- [ ] Decide whether to keep Dependency-Check at all
 
 ## Next
 
-Trivy image scan, registry push, then OWASP Dependency-Check.
+Run the image (Docker smoke test), then deploy to the k3d cluster, then monitoring and email.
