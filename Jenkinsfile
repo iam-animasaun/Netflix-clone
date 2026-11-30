@@ -88,12 +88,24 @@ pipeline {
                 '''
             }
         }
+        stage('Deploy (Docker smoke test)') {
+            steps {
+                sh '''
+                    docker rm -f netflix || true
+                    docker run -d --name netflix --restart unless-stopped \
+                      -p 8081:8080 ${REGISTRY}/${IMAGE_NAME}:${BUILD_NUMBER}
+                    sleep 5
+                    curl -fsS -o /dev/null http://localhost:8081/
+                    docker rmi ${REGISTRY}/${IMAGE_NAME}:$((BUILD_NUMBER-1)) || true
+                '''
+            }
+        }
     }
 
     post {
         always {
             archiveArtifacts artifacts: 'trivy-*.txt, dependency-check-report.*',  allowEmptyArchive: true
-            sh 'docker rmi ${IMAGE_NAME}:${BUILD_NUMBER} ${REGISTRY}/${IMAGE_NAME}:${BUILD_NUMBER} || true'
+            sh 'docker rmi ${IMAGE_NAME}:${BUILD_NUMBER} || true'
             sh 'rm -rf node_modules'
         }
     }
