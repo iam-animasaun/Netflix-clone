@@ -1,6 +1,8 @@
 # Accepted risk, decided 2026-12-01. Expires 2026-12-15.
-# Reason: the fixed nginx is not installable over this base image's pinned
-# package set. nginx.conf serves plain HTTP/1.1 on port 8080 only; HTTP/2,
+# Reason: the base image ships nginx 1.30.6-r1. Alpine's repository has a
+# fixed 1.30.8-r1, but installing it over the image's nginx failed during
+# the build (apk exit 99); cause not yet investigated.
+# Exposure: nginx.conf serves plain HTTP/1.1 on port 8080 only. HTTP/2,
 # HTTP/3 and the mail proxy are not enabled (verified with nginx -T).
 CVE-2026-113425 exp:2026-12-15
 CVE-2026-121810 exp:2026-12-15
