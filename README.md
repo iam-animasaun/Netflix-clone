@@ -320,19 +320,75 @@ Dependency-Check reported "No Vulnerabilities Found" for a project that Trivy fo
 | Risk of NVD rate limits and very slow first updates | Dependency-Check uses the rate-limited NVD API; the agent's link is slow | NVD API key, a separate update job, scans with `--noupdate` |
 
 
-## Verification checklist
 
-- [ ] `curl -sS http://192.168.20.90:5000/v2/netflix/tags/list` lists the pushed build tag
-- [ ] A deliberate test of the gate: confirm a fixable CRITICAL would stop the build before the push
-- [ ] `docker images` on the agent shows no accumulation of old `netflix` tags
+
+# Step 7: Image Hardening, a Documented Exception and the Docker Smoke Test
+
+Part of the Netflix DevSecOps pipeline project, adapted from AWS to a Proxmox homelab.
+
+## Goal
+
+Get the built image past the Trivy CRITICAL gate without weakening the gate, publish it, and prove it actually runs.
+
+## Result
+
+Build #12 finished **SUCCESS**: the enforcing Trivy scan reported 0 findings (with four documented exceptions suppressed), the image was pushed, the Docker smoke test passed, and the Netflix clone loaded in the browser at port 8081 on the agent, showing hero content fetched from TMDB.
+
+## What happened
+
+| Build | Outcome |
+|---|---|
+| #7 | Gate failed: 5 fixable CRITICAL in the alpine 3.24.2 base (`brotli-libs` 1.2.0-r1, and four nginx issues in 1.30.6-r1). Push correctly skipped |
+| next | `RUN apk upgrade --no-cache` (as root, then back to `USER 101`) fixed `brotli-libs`; the four nginx findings remained |
+| #12 | Dockerfile back to the working `apk upgrade`; the four nginx CVEs listed in `.trivy-exceptions`; gate passed; pushed; smoke test passed |
+
+## Evidence behind the exception
+
+- `apk policy nginx` inside the image: the installed nginx is `1.30.6-r1` (known only from the local package database, not from any repository). Alpine's `v3.24/main` repository offers `1.30.8-r1`.
+- `nginx -T` showed a single `listen 8080;` line. No `http2`, `http3`, `quic`, `mail` or `stream` configuration is present (the `quic` hit on one line was the `video/quicktime` MIME type).
+- The four CVEs concern the mail proxy, HTTP/3 and HTTP/2 code paths, none of which this configuration enables.
+- `docker run --entrypoint id` on an earlier tag showed `uid=101(nginx)`.
+
+## The exception file
+
+Stored as `.trivy-exceptions` (not `.trivyignore`) with an expiry of **2026-12-15** and a plain statement of what is known and unknown. It is passed only to the **enforcing** Trivy command with `--ignorefile .trivy-exceptions`, so the report command still lists every finding.
+
+Gotcha learned: Trivy automatically reads a file named `.trivyignore` from the working directory. Naming it `.trivyignore` would have hidden the accepted risks from the report too.
+
+## Stages added or changed
+
+- **Trivy Image Scan:** report pass (never fails, writes `trivy-image.txt`) followed by an enforcing pass (fixable CRITICAL only, with the exceptions file).
+- **Deploy (Docker smoke test):** removes the previous container, runs the pushed image as `netflix` on port 8081 (container port 8080), then `curl -fsS` against it so a broken image fails the stage; removes the previous build's image.
+- **Cleanup in `post`:** removes only the build's local tag (the registry-tagged image is in use by the running container) and deletes `node_modules`.
+
+## Concepts learned
+
+- A security gate works when a failure stops publishing. Here the scan runs before the push.
+- A fix that cannot be applied immediately becomes a **recorded, time-boxed decision**, not a disabled check: a reason, evidence, an expiry date, and the findings still visible in the report.
+- Be explicit about what you know versus what you suspect.
+- `--pull` refreshes a base image; it cannot fetch fixes that have not been published.
+- A smoke test with `curl -f` turns "the container started" into "the app serves a page".
+- Non-root containers: `USER root` only for a package upgrade, then back to the numeric non-root user.
+
+## Challenges and solutions
+
+| Challenge | Cause | Solution |
+|---|---|---|
+| Gate failed on 5 CRITICAL | Stale or lagging base image packages | `apk upgrade` for `brotli-libs`; documented exception for nginx |
+| `apk add --upgrade nginx` failed (exit 99) | Not investigated; suspected conflict with how the image's nginx is installed | Reverted to the working Dockerfile; recorded as an open item |
+| Exceptions would be hidden from the report | Trivy auto-loads `.trivyignore` | Renamed to `.trivy-exceptions` and passed explicitly to the enforcing scan only |
+| Running container blocked removal of the image | The container uses the registry-tagged image | Remove only the build tag in `post`; remove the previous build's image in the deploy stage |
 
 ## Open items
 
-- [ ] Upgrade the vulnerable JavaScript dependencies on a branch (check with `yarn why <package>` whether they ship to browsers or are build-only)
-- [ ] The registry is plain HTTP with no authentication; acceptable on this LAN, lock down in production
-- [ ] Schedule `dc-db-update` away from builds (concurrent use of the same database files can lock or corrupt it)
-- [ ] Decide whether to keep Dependency-Check at all
+- [ ] **Revisit the exception before 2026-12-15** (the gate will start failing on that date by design): check for a refreshed base image or find out why the in-image nginx upgrade fails
+- [ ] Capture the apk error output from `apk add --upgrade nginx` to understand the exit 99
+- [ ] Confirm `docker run --rm --entrypoint id 192.168.20.90:5000/netflix:12` prints `uid=101(nginx)`
+- [ ] Confirm `trivy-image.txt` for build #12 still lists the four nginx findings (the report is unfiltered)
+- [ ] Check in the browser that movie rows and backdrop images load, and that a reload on a deep link works
+- [ ] Upgrade vulnerable JavaScript dependencies on a branch (React Router, xmldom, others in the Trivy filesystem report)
 
 ## Next
 
-Run the image (Docker smoke test), then deploy to the k3d cluster, then monitoring and email.
+Deploy the pushed image to the k3d cluster, then Prometheus/Grafana monitoring and email notifications.
+
