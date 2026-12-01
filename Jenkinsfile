@@ -76,7 +76,7 @@ pipeline {
         stage('Trivy Image Scan') {
             steps {
                 sh 'trivy image --skip-db-update --severity HIGH,CRITICAL --ignore-unfixed --exit-code 0 -o trivy-image.txt ${IMAGE_NAME}:${BUILD_NUMBER}'
-                sh 'trivy image --skip-db-update --severity CRITICAL --ignore-unfixed --ignorefile .trivyignore --exit-code 1 ${IMAGE_NAME}:${BUILD_NUMBER}'
+                sh 'trivy image --skip-db-update --severity CRITICAL --ignore-unfixed --ignorefile .trivy-exceptions --exit-code 1 ${IMAGE_NAME}:${BUILD_NUMBER}'
             }
         }
 
