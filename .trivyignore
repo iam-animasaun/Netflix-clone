@@ -1,0 +1,8 @@
+# Accepted risk, decided 2026-12-01. Expires 2026-12-15.
+# Reason: the fixed nginx is not installable over this base image's pinned
+# package set. nginx.conf serves plain HTTP/1.1 on port 8080 only; HTTP/2,
+# HTTP/3 and the mail proxy are not enabled (verified with nginx -T).
+CVE-2026-113425 exp:2026-12-15
+CVE-2026-121810 exp:2026-12-15
+CVE-2026-123007 exp:2026-12-15
+CVE-2026-123633 exp:2026-12-15
