@@ -379,16 +379,86 @@ Gotcha learned: Trivy automatically reads a file named `.trivyignore` from the w
 | Exceptions would be hidden from the report | Trivy auto-loads `.trivyignore` | Renamed to `.trivy-exceptions` and passed explicitly to the enforcing scan only |
 | Running container blocked removal of the image | The container uses the registry-tagged image | Remove only the build tag in `post`; remove the previous build's image in the deploy stage |
 
+# Step 8: Deploying to Kubernetes (k3d) with a Restricted Identity
+
+Part of the Netflix DevSecOps pipeline project, adapted from AWS to a Proxmox homelab.
+
+## Goal
+
+Deploy the scanned, pushed image to the existing k3d cluster from Jenkins, without giving the pipeline cluster-admin rights, and without running the heavy build and the cluster at the same time on a 7.6 GB host.
+
+## Result
+
+Job `netflix-deploy` (parameterized with `IMAGE_TAG`, defined in `Jenkinsfile.deploy`) finished **SUCCESS** on build #3 after two failed attempts. The pipeline verified that the tag exists in the registry, applied the manifests with a restricted ServiceAccount kubeconfig, and waited for the rollout to complete.
+
+## Design
+
+### Build and deploy are separate jobs
+
+| Job | Needs running | Stopped |
+|---|---|---|
+| `netflix-pipeline` (checkout, analysis, gate, scans, build, push, smoke test) | Jenkins, agent, SonarQube | k3d cluster |
+| `netflix-deploy` (verify tag, deploy, rollout check) | Jenkins, agent, cluster | SonarQube |
+
+Reason: with the k3d cluster running, the SonarQube scanner's JavaScript bridge timed out again in the full pipeline (300 s), the same symptom as before the agent got more memory. The leading explanation is memory pressure on the host with everything running; the `free -m` / `vmstat` check that would confirm it was not recorded. The split is also a normal CI/CD pattern. Only images that passed every gate are pushed to the registry, so deploying a tag from the registry means deploying a verified artifact.
+
+### Least-privilege access
+
+- Namespace `netflix`; ServiceAccount `jenkins-deployer`; a Role limited to that namespace (deployments, replicasets, services, pods, ingresses; read/create/update/patch).
+- A kubeconfig built from a short-lived token (30 days; it must be renewed), stored in Jenkins as a Secret file credential `k8s-netflix`, then removed from the cluster host and the workstation.
+- Permissions checked with `kubectl auth can-i` (expected: yes for deployments in `netflix`; no for secrets in `kube-system`, cluster role bindings, and deployments in `default`).
+- Rationale: the agent runs code from a repository, so a compromised build must not be able to administer the whole cluster.
+
+### Manifests (`Kubernetes/` folder in the app repo)
+
+- **Deployment:** 2 replicas; rolling update with `maxUnavailable: 0` and `maxSurge: 1`; image injected at deploy time by replacing `IMAGE_PLACEHOLDER`; runs as non-root user 101 with no privilege escalation, all capabilities dropped and the runtime-default seccomp profile; CPU/memory requests and limits; readiness and liveness probes on `/` port 8080.
+- **Service:** NodePort, port 80 to container port 8080, node port 30080. The k3d load balancer maps host port 8082 to 30080, so the app is reachable at `http://192.168.20.10:8082`.
+
+### Deploy pipeline stages
+
+1. Checkout.
+2. Verify the image: `IMAGE_TAG` is required and must appear in the registry's tag list.
+3. Deploy: substitute the image into the Deployment, apply it and the Service using the `k8s-netflix` credential, and `kubectl rollout status` with a 180 s timeout so a crash-looping rollout fails the build.
+
+## Concepts learned
+
+- CI (build, test, scan, publish) and CD (deploy) are separate concerns; a registry tag is the handoff.
+- Never give a pipeline a cluster-admin kubeconfig; a Role bound to a ServiceAccount in one namespace limits the blast radius.
+- A short-lived credential costs a rotation task but limits exposure.
+- `kubectl rollout status` converts "applied" into "healthy".
+- Rolling updates with `maxUnavailable: 0` keep the site up during a deploy.
+- Readiness probes gate traffic; liveness probes restart unhealthy pods.
+- Nodes pull images themselves, so they must trust the registry independently of the agent's Docker.
+
+## Challenges and solutions
+
+| Challenge | Cause | Solution |
+|---|---|---|
+| `kubectl get nodes` on the agent: "connection to localhost:8080 refused" | The agent's `jenkins` user had no kubeconfig, so kubectl used its default address | Build a dedicated kubeconfig for a restricted ServiceAccount; store it in Jenkins |
+| `curl` to `192.168.20.10:8081` returned `404 page not found` | Port 8081 maps to the cluster's HTTP entry point (Traefik); the API is on 6443 | Use `https://192.168.20.10:6443`; the 404 still proved the agent could reach the host |
+| SonarQube bridge timeout when the cluster was running | Suspected host memory pressure with everything up | Split the pipeline into build and deploy jobs; stop whichever side is not needed |
+| `netflix-deploy` builds #1 and #2 failed | A typo in a file name | Corrected the name; build #3 passed |
+| Could the cluster nodes pull from the plain-HTTP registry? | Nodes use their own registry configuration | A throwaway pod (`regtest`) pulled `netflix:12` and ran |
+
+## Verification checklist
+
+- [ ] App loads at `http://192.168.20.10:8082`, movie rows appear, and a reload on a deep link works
+- [ ] `kubectl get deploy,pods,svc -n netflix` shows 2/2 pods ready
+- [ ] The Deployment's image is `192.168.20.90:5000/netflix:12` (jsonpath on `.spec.template.spec.containers[0].image`)
+- [ ] `kubectl exec -n netflix deploy/netflix -- id` shows `uid=101(nginx)`
+- [ ] The four `kubectl auth can-i` checks gave yes / no / no / no
+- [ ] The kubeconfig file is deleted from the cluster host and the workstation
+
 ## Open items
 
-- [ ] **Revisit the exception before 2026-12-15** (the gate will start failing on that date by design): check for a refreshed base image or find out why the in-image nginx upgrade fails
-- [ ] Capture the apk error output from `apk add --upgrade nginx` to understand the exit 99
-- [ ] Confirm `docker run --rm --entrypoint id 192.168.20.90:5000/netflix:12` prints `uid=101(nginx)`
-- [ ] Confirm `trivy-image.txt` for build #12 still lists the four nginx findings (the report is unfiltered)
-- [ ] Check in the browser that movie rows and backdrop images load, and that a reload on a deep link works
-- [ ] Upgrade vulnerable JavaScript dependencies on a branch (React Router, xmldom, others in the Trivy filesystem report)
+- [ ] Renew the ServiceAccount token before it expires (30 days from creation) and update the `k8s-netflix` credential
+- [ ] Consider `readOnlyRootFilesystem` once the writable paths nginx needs are known
+- [ ] Replace the NodePort with an Ingress and a host name (Traefik is already installed)
+- [ ] Optionally chain the deploy job after a successful build job
+- [ ] The nginx exceptions in `.trivy-exceptions` expire on 2026-12-15
+
 
 ## Next
 
-Deploy the pushed image to the k3d cluster, then Prometheus/Grafana monitoring and email notifications.
+Monitoring: expose Jenkins metrics, scrape them with the existing Prometheus, and chart them in Grafana; then email notifications and teardown.
 
