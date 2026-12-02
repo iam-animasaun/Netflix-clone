@@ -28,6 +28,20 @@ pipeline {
                 sh 'curl -fsS http://${REGISTRY}/v2/${IMAGE_NAME}/tags/list | grep -q "\\"${IMAGE_TAG}\\""'
             }
         }
+        stage('Debug Workspace') {
+            steps {
+                sh '''
+                    echo "Current directory:"
+                    pwd
+        
+                    echo "Workspace contents:"
+                    ls -la
+        
+                    echo "Find deployment.yaml:"
+                    find . -name deployment.yaml
+                '''
+            }
+        }
 
         stage('Deploy to Kubernetes') {
             steps {
