@@ -1,14 +1,13 @@
 apiVersion: v1
 kind: Service
 metadata:
-  name: netflix-app
-  labels:
-    app: netflix-app
+  name: netflix
+  namespace: netflix
 spec:
   type: NodePort
-  ports:
-  - port: 80
-    targetPort: 80
-    nodePort: 30007
   selector:
-    app: netflix-app
+    app: netflix
+  ports:
+    - port: 80
+      targetPort: 8080
+      nodePort: 30080
