@@ -1,0 +1,44 @@
+pipeline {
+    agent { label 'jenkins-agent' }  
+
+    parameters {
+        string(name: 'IMAGE_TAG', defaultValue: '', description: 'Build number of an image already pushed to the registry')
+    }
+
+    options {
+        timeout(time: 15, unit: 'MINUTES')
+        disableConcurrentBuilds()
+    }
+
+    environment {
+        REGISTRY   = '192.168.20.90:5000'
+        IMAGE_NAME = 'netflix'
+    }
+
+    stages {
+        stage('Checkout') {
+            steps { checkout scm }
+        }
+
+        stage('Verify image exists') {
+            steps {
+                script {
+                    if (!params.IMAGE_TAG?.trim()) { error 'IMAGE_TAG is required' }
+                }
+                sh 'curl -fsS http://${REGISTRY}/v2/${IMAGE_NAME}/tags/list | grep -q "\\"${IMAGE_TAG}\\""'
+            }
+        }
+
+        stage('Deploy to Kubernetes') {
+            steps {
+                withCredentials([file(credentialsId: 'k8s-netflix', variable: 'KUBECONFIG')]) {
+                    sh '''
+                        sed "s|IMAGE_PLACEHOLDER|${REGISTRY}/${IMAGE_NAME}:${IMAGE_TAG}|" Kubernetes/deployment.yaml | kubectl apply -f -
+                        kubectl apply -f Kubernetes/service.yaml
+                        kubectl rollout status deployment/netflix --timeout=180s
+                    '''
+                }
+            }
+        }
+    }
+}
