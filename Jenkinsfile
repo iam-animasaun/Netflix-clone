@@ -100,6 +100,17 @@ pipeline {
                 '''
             }
         }
+        stage('Deploy to Kubernetes') {
+            steps {
+                withCredentials([file(credentialsId: 'k8s-netflix', variable: 'KUBECONFIG')]) {
+                    sh '''
+                        sed "s|IMAGE_PLACEHOLDER|${REGISTRY}/${IMAGE_NAME}:${BUILD_NUMBER}|" Kubernetes/deployment.yaml | kubectl apply -f -
+                        kubectl apply -f Kubernetes/service.yaml
+                        kubectl rollout status deployment/netflix --timeout=180s
+                    '''
+                }
+            }
+        }
     }
 
     post {
