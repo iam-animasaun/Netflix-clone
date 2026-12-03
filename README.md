@@ -449,16 +449,72 @@ Reason: with the k3d cluster running, the SonarQube scanner's JavaScript bridge 
 - [ ] The four `kubectl auth can-i` checks gave yes / no / no / no
 - [ ] The kubeconfig file is deleted from the cluster host and the workstation
 
+
+# Step 9: Monitoring, Email Notifications and Recovery Lessons
+
+Part of the Netflix DevSecOps pipeline project, adapted from AWS to a Proxmox homelab.
+
+## Goal
+
+Make the pipeline observable (Jenkins metrics in Prometheus and Grafana), get notified when builds finish, and record what we learned when things went wrong.
+
+## Result
+
+- Jenkins exposes metrics at `/prometheus/` and the cluster's existing Prometheus scrapes them (`up{job="jenkins"}` returned 1).
+- A Grafana dashboard shows the last build result, build duration, build counts, Netflix pods ready, and available replicas.
+- Jenkins sends email through Gmail SMTP; a test email and the pipeline's result email both arrived.
+
+## What was done
+
+### Monitoring
+
+1. Installed the **Prometheus metrics** plugin in Jenkins and confirmed `http://192.168.20.32:8080/prometheus/` returns metrics text.
+2. Proved the path from inside the cluster: `kubectl -n monitoring exec deploy/prometheus-server -c prometheus-server -- wget ...` returned Jenkins metrics (`jvm_info` and friends).
+3. Added a `jenkins` job to the `prometheus-server` ConfigMap (`metrics_path: /prometheus/`, target `192.168.20.32:8080`, 30 s interval). The chart's reload helper picked it up without a restart.
+4. Verified with the query `up{job="jenkins"}` through Prometheus' own API (value 1).
+5. Reached Grafana through a temporary `kubectl port-forward` and built the dashboard.
+
+### Email
+
+1. Gmail app password (requires 2-Step Verification), stored as the Jenkins credential `gmail-smtp`.
+2. **Manage Jenkins > System:** system admin address, Extended E-mail Notification (`smtp.gmail.com`, port 465, SSL, credential `gmail-smtp`).
+3. The recipient lives in a global environment variable `NOTIFY_EMAIL`, so the address never appears in the public repo.
+4. A tiny `email-test` job proved delivery before the Jenkinsfile was touched. The `post { always { emailext ... } }` block then sends a result summary with the Trivy reports attached (no console log).
+
+## Concepts learned
+
+- Observability chain: exporter (Jenkins plugin) to scraper (Prometheus) to dashboard (Grafana). Test each link separately.
+- A scrape target can be reachable from your laptop and unreachable from the cluster; test from where the scraper runs.
+- Helm-managed ConfigMaps: a hand edit works but is overwritten by the next `helm upgrade`; the durable fix is the chart values.
+- `0 or vector(0)` style queries make a count panel read 0 instead of "No data".
+- Keep addresses and secrets out of a public repo: credentials in Jenkins, the address in a global variable.
+- Test notification plumbing with a minimal job before wiring it into the pipeline.
+
+## Incidents and lessons
+
+| Incident | What we know | Lesson |
+|---|---|---|
+| `netflix-deploy` failed: "server has asked for the client to provide credentials" | The `netflix` namespace had been recreated, so its ServiceAccount was a new object and the old token stopped working | A token is bound to a specific ServiceAccount identity, not its name |
+| `kubectl`: "illegal base64 data" | The kubeconfig was copied through a terminal, which can insert line breaks into the long certificate and token lines | Check `wc -l` (should be 18) before upload; do not copy credentials through a terminal |
+| The kubeconfig token (with the whole file) was visible in a screenshot shared in this chat | A `cat` of the file put it on screen | Treat as exposed: delete and recreate the ServiceAccount (invalidates old tokens), reissue, update the Jenkins credential, remove local copies, clear the terminal |
+| Pipeline stopped after "Checking status of SonarQube task" with no verdict in the log | A later run finished with the quality gate Passed; the cause of the earlier stop was not established | When a log is incomplete, ask for the last lines and query the system of record directly (SonarQube's API) |
+| Dashboard panels showed "No visualization configured" / "No data" | Panels created without a chosen visualization; a failed-builds counter had no series | Choose the panel type; use `or vector(0)` for counters |
+| The `netflix-pipeline` job disappeared | Cause unknown | The pipeline is defined in the repo's `Jenkinsfile`, so recreating the job restored it in minutes. Jenkins state had no backup: schedule Proxmox backups |
+| Build numbers restarted at 1 in the recreated job | Image tags used `BUILD_NUMBER`, which could overwrite older registry tags (for example the `12` the cluster runs) | Tag as `BUILD_NUMBER-shortGitSha` so tags stay unique and tie to a commit |
+
+## Verification checklist
+
+- [ ] Grafana panels all show data after one full build and one deploy
+- [ ] `IMAGE_TAG` (`BUILD_NUMBER-shortGitSha`) is in the Jenkinsfile and the pushed tag looks like `N-abc1234`
+- [ ] Proxmox backup job for CT 302, 303 and 304 exists, and a manual run succeeded
+- [ ] The kubeconfig token that appeared in the screenshot was invalidated (ServiceAccount recreated) and the Jenkins credential updated
+- [ ] A dedicated Gmail account (or a conscious decision to use a main one) is used for the app password
+- [ ] Prometheus scrape job also recorded in the chart values (otherwise a Helm upgrade removes it)
+
 ## Open items
 
-- [ ] Renew the ServiceAccount token before it expires (30 days from creation) and update the `k8s-netflix` credential
-- [ ] Consider `readOnlyRootFilesystem` once the writable paths nginx needs are known
-- [ ] Replace the NodePort with an Ingress and a host name (Traefik is already installed)
-- [ ] Optionally chain the deploy job after a successful build job
-- [ ] The nginx exceptions in `.trivy-exceptions` expire on 2026-12-15
-
-
-## Next
-
-Monitoring: expose Jenkins metrics, scrape them with the existing Prometheus, and chart them in Grafana; then email notifications and teardown.
+- [ ] Move the Prometheus scrape job into the Helm values
+- [ ] Export the Grafana dashboard JSON and commit it to the repo (`monitoring/`)
+- [ ] Confirm Grafana's storage persists across pod restarts
+- [ ] Metrics endpoint is unauthenticated by default; acceptable on this LAN, note it
 
