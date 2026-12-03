@@ -113,6 +113,14 @@ pipeline {
             archiveArtifacts artifacts: 'trivy-*.txt, dependency-check-report.*',  allowEmptyArchive: true
             sh 'docker rmi ${IMAGE_NAME}:${IMAGE_TAG} || true'
             sh 'rm -rf node_modules'
+            emailext to: "${env.NOTIFY_EMAIL}",
+                     subject: "[Jenkins] ${env.JOB_NAME} #${env.IMAGE_TAG}: ${currentBuild.currentResult}",
+                     body: """Job: ${env.JOB_NAME}
+Build: #${env.BUILD_NUMBER}
+Result: ${currentBuild.currentResult}
+Image tag: ${env.IMAGE_TAG ?: 'n/a'}
+Details: ${env.BUILD_URL}""",
+                     attachmentsPattern: 'trivy-*.txt'
         }
     }
 }
