@@ -1,5 +1,8 @@
 # Netflix Clone DevSecOps Pipeline on a Proxmox Homelab
 
+### Reference: 
+`https://github.com/NotHarshhaa/DevOps-Projects/tree/master/DevOps-Project-09`
+
 A CI/CD pipeline with security scanning, built step by step on a single Proxmox node (about 7.5 GB RAM) instead of AWS. The original guide used one large EC2 instance; this version splits the roles across LXC containers and reuses an existing k3d cluster.
 
 ## Architecture
