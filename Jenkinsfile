@@ -18,6 +18,13 @@ pipeline {
         stage('Checkout') {
             steps { checkout scm }
         }
+        stage('Set image tag') {
+         steps {
+             script {
+                 env.IMAGE_TAG = "${env.BUILD_NUMBER}-${env.GIT_COMMIT.take(7)}"
+             }
+         }
+     }
 
         stage('SonarQube Analysis') {
             steps {
@@ -68,23 +75,23 @@ pipeline {
         stage('Docker Build') {
             steps {
                 withCredentials([string(credentialsId: 'tmdb-api-key', variable: 'TMDB_KEY')]) {
-                    sh 'docker build --pull --secret id=tmdb_key,env=TMDB_KEY -t ${IMAGE_NAME}:${BUILD_NUMBER} .'
+                    sh 'docker build --pull --secret id=tmdb_key,env=TMDB_KEY -t ${IMAGE_NAME}:${IMAGE_TAG} .'
                 }
             }
         }
 
         stage('Trivy Image Scan') {
             steps {
-                sh 'trivy image --skip-db-update --severity HIGH,CRITICAL --ignore-unfixed --exit-code 0 -o trivy-image.txt ${IMAGE_NAME}:${BUILD_NUMBER}'
-                sh 'trivy image --skip-db-update --severity CRITICAL --ignore-unfixed --ignorefile .trivy-exceptions --exit-code 1 ${IMAGE_NAME}:${BUILD_NUMBER}'
+                sh 'trivy image --skip-db-update --severity HIGH,CRITICAL --ignore-unfixed --exit-code 0 -o trivy-image.txt ${IMAGE_NAME}:${IMAGE_TAG}'
+                sh 'trivy image --skip-db-update --severity CRITICAL --ignore-unfixed --ignorefile .trivy-exceptions --exit-code 1 ${IMAGE_NAME}:${IMAGE_TAG}'
             }
         }
 
         stage('Push to Registry') {
             steps {
                 sh '''
-                    docker tag ${IMAGE_NAME}:${BUILD_NUMBER} ${REGISTRY}/${IMAGE_NAME}:${BUILD_NUMBER}
-                    docker push ${REGISTRY}/${IMAGE_NAME}:${BUILD_NUMBER}
+                    docker tag ${IMAGE_NAME}:${IMAGE_TAG} ${REGISTRY}/${IMAGE_NAME}:${IMAGE_TAG}
+                    docker push ${REGISTRY}/${IMAGE_NAME}:${IMAGE_TAG}
                 '''
             }
         }
@@ -93,10 +100,9 @@ pipeline {
                 sh '''
                     docker rm -f netflix || true
                     docker run -d --name netflix --restart unless-stopped \
-                      -p 8081:8080 ${REGISTRY}/${IMAGE_NAME}:${BUILD_NUMBER}
+                      -p 8081:8080 ${REGISTRY}/${IMAGE_NAME}:${IMAGE_TAG}
                     sleep 5
                     curl -fsS -o /dev/null http://localhost:8081/
-                    docker rmi ${REGISTRY}/${IMAGE_NAME}:$((BUILD_NUMBER-1)) || true
                 '''
             }
         }
@@ -105,7 +111,7 @@ pipeline {
     post {
         always {
             archiveArtifacts artifacts: 'trivy-*.txt, dependency-check-report.*',  allowEmptyArchive: true
-            sh 'docker rmi ${IMAGE_NAME}:${BUILD_NUMBER} || true'
+            sh 'docker rmi ${IMAGE_NAME}:${IMAGE_TAG} || true'
             sh 'rm -rf node_modules'
         }
     }
